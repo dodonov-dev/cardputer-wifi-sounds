@@ -10,6 +10,7 @@ Taken from the library sources in `ref/` (M5Unified, M5GFX board_detect, M5Cardp
 | Internal I2C | — | SDA 8, SCL 9 (port 1) | keyboard, codec, IMU |
 | Keyboard | TCA8418 | I2C 0x34, INT GPIO 11 | 56 keys. **ADV only**: the original Cardputer uses a GPIO matrix |
 | Audio codec | ES8311 | I2C 0x18; I2S1: BCK 41, WS 43, DOUT 42 (spk), DIN 46 (mic) | Speaker (amp) and mic go through one codec on one I2S port |
+| Audio out | NS4150B amp + 3.5 mm jack (PJ-342) | no GPIO | Mono: the codec's one output feeds the amp and the jack (tip and ring tied). Plugging in switches the amp off in hardware |
 | IMU | BMI270 | internal I2C | `M5.Imu` |
 | Button G0 | — | GPIO 0 | `M5Cardputer.BtnA`; held at power-on = download mode |
 | microSD | — | SPI: SCK 40, MOSI 14, MISO 39, CS 12 | |
@@ -20,8 +21,10 @@ Taken from the library sources in `ref/` (M5Unified, M5GFX board_detect, M5Cardp
 | EXT header | 14-pin | — | for the LoRa/GPS cap (see `ref/M5Cardputer-UserDemo-ADV/main/hal/cap_lora868`) |
 
 ## Gotchas
+- **Speaker vs headphones is not software-selectable** (schematic v1.0, sheet 3): the jack's mechanical switch drives the amp
+  enable through a transistor. Neither `AMP_EN` nor `HP_DET` reaches a GPIO, so firmware cannot route audio or detect a plug.
 - **Speaker and mic are exclusive**: shared ES8311 + I2S port. Call `Speaker.end()` before `Mic.begin()` and the other way round
   (see `ref/M5Cardputer/examples/Basic/mic/mic.ino`).
 - No PSRAM: large audio buffers and WiFi plus BLE together are tight. Use the 8 MB flash (LittleFS) or SD for samples.
-- The ES8311 runs at 24 kHz in M5Unified's speaker path. `Speaker.playRaw()` / `tone()` mix up to 8 virtual channels.
+- M5Unified runs the speaker path (I2S + ES8311) at 48 kHz on the ADV and resamples `playRaw()` data to it. `playRaw()` / `tone()` mix up to 8 virtual channels.
 - GPIO 0 is the G0 button, so avoid using it for anything else.

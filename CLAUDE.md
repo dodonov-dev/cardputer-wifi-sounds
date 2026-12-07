@@ -21,8 +21,21 @@ and M5GFX libraries.
   (this succeeds only in download mode).
 - Flash dump: `python.exe tools/read_flash.py COMx out.bin [size] [mac]` reads in 4 KB blocks. A plain `esptool
   read-flash` died mid-transfer on the stock Glide firmware.
-- The smoke test (`src/main.cpp`) prints `[N s] heap … bat …` every second over serial, so a silent port means the app is not running.
+- The app prints a `[N s] heap … | live | …` heartbeat with audio and scan stats every second over serial, so a silent port means the app is not running.
 - No connection at all: switch the Cardputer on (side switch). If it still doesn't appear, hold G0 while switching it on to enter download mode.
+
+## What it does / code layout
+WiFi scene sonification: every access point gets a fixed note, instrument and loop period, and its signal strength sets
+how present it sounds. Spec, mapping formulas and key map: `DESIGN.md` (its "Decisions" block wins over the rest).
+- `include/SceneTypes.h`: data contract radio → scene → audio.
+- `lib/scene/`: scene logic (hash mapping, AP table, voice allocation, tonal center). Arduino-free; host tests in
+  `test/host/`, run with `tools/host_test.sh`.
+- `src/ScanRadio.*`: passive scan worker (ESP-IDF scan API, core 0). `src/Audio.*` + `src/Synth.*`: 24 kHz render task,
+  instruments, reverb, limiter. `src/Ui.*`: screen and keys. `src/main.cpp`: wiring, live/test mode, serial commands.
+- Single-character commands work on the keyboard and over serial (`?` lists them; `t` = synthetic test scenes, `w` = dump
+  the scene table).
+- M5Unified is pinned to 0.3.1: `SpeakerPeek` in `src/Audio.cpp` reads the speaker's internal slot layout. Recheck it
+  before bumping the library. The library's speaker task has only ~480 bytes of free stack: keep its release callback tiny.
 
 ## References (`ref/`, gitignored, shallow clones)
 - `M5Cardputer/`: board lib (keyboard readers: `src/utility/Keyboard/KeyboardReader/TCA8418.cpp`) and examples (mic, buzzer, keyboard, sdcard, ir)
