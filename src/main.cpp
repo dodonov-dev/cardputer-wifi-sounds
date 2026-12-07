@@ -33,6 +33,11 @@ void setup() {
 
 void loop() {
     M5Cardputer.update();
+    static uint32_t beat = 0;
+    if (millis() - beat >= 1000) {  // heartbeat: proves the app runs and serial works
+        beat = millis();
+        Serial.printf("[%lu s] heap %u bat %d%%\n", (unsigned long)(beat / 1000), (unsigned)ESP.getFreeHeap(), (int)M5.Power.getBatteryLevel());
+    }
     if (M5Cardputer.BtnA.wasPressed()) M5Cardputer.Speaker.tone(2000, 80);
     if (!M5Cardputer.Keyboard.isChange() || !M5Cardputer.Keyboard.isPressed()) return;
     auto ks = M5Cardputer.Keyboard.keysState();

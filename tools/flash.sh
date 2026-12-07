@@ -10,8 +10,10 @@ for a in "$@"; do case "$a" in --full) FULL=1 ;; --no-build) BUILD=0 ;; *) ARG="
 source tools/port.sh "$ARG"
 B=.pio/build/cardputer_adv
 [ "$BUILD" -eq 0 ] || ~/.local/bin/pio run -e cardputer_adv
-if [ "$FULL" -eq 1 ]; then
-    "${ESPT[@]}" write-flash 0x0 "$(winpath $B/firmware.factory.bin)"
-else
-    "${ESPT[@]}" write-flash 0x10000 "$(winpath $B/firmware.bin)"
-fi
+if [ "$FULL" -eq 1 ]; then ADDR=0x0; BIN=$B/firmware.factory.bin; else ADDR=0x10000; BIN=$B/firmware.bin; fi
+# The watchdog reset drops the USB port under esptool, which then reports a pySerial error and exits 1 even though the
+# write succeeded: success = the hash check passed (and no other failure).
+LOG="$(mktemp)"; trap 'rm -f "$LOG"' EXIT
+"${ESPT[@]}" write-flash "$ADDR" "$(winpath "$BIN")" 2>&1 | tr -d '\r' | tee "$LOG" | grep -v '^Writing at' || true
+grep -q "Hash of data verified" "$LOG" || { echo "flash.sh: FLASH FAILED" >&2; exit 1; }
+echo "flash.sh: flashed $BIN at $ADDR to $PORT, app booting"
