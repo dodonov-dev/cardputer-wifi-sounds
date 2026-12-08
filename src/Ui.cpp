@@ -74,7 +74,10 @@ void noteName(char* buf, uint8_t m) { snprintf(buf, 5, "%s%d", kNote[m % 12], m 
 
 void begin() {
     auto& d = M5Cardputer.Display;
+    // Landscape, 240x135. Older M5GFX needs rotation 1 for that; 0.3.x gives the Cardputer panel a rotation offset of
+    // 1, so there rotation 1 is portrait (135 px wide, everything right of x = 135 is lost) and landscape is 0.
     d.setRotation(1);
+    if (d.width() < d.height()) d.setRotation(0);
     d.setFont(&fonts::Font0);
     d.setTextSize(1);
     d.setTextDatum(top_left);
@@ -143,7 +146,7 @@ void draw(const Frame& f) {
         snprintf(l1, sizeof l1, "slot %d empty", f.selected);
         l2[0] = 0;
     }
-    snprintf(buf, sizeof buf, "%-33.33s%6s", l2, flags);
+    snprintf(buf, sizeof buf, "%-32.32s%7s", l2, flags);  // 39 chars = full width; flags are at most "FRZ MDW"
     if (gFirst || strcmp(l1, gDet1)) {
         strcpy(gDet1, l1);
         if (gFirst) d.drawFastHLine(0, kDetailY, kW, TFT_DARKGREY);
