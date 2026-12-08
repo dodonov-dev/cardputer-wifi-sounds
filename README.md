@@ -30,7 +30,7 @@ The same characters work over USB serial (`p` = Enter), plus `w` dump the scene 
 
 ## Screen
 
-- **Top line**: tonal center, age of the last scan (`!` and orange = last scan failed), voiced/seen access points,
+- **Top line**: tonal center (`Bm` minor, `D` major, `A:Bm` / `A:D` auto and what it picked), age of the last scan (`!` and orange = last scan failed), voiced/seen access points,
   output and volume.
 - **Rows 0–7**: name, last two MAC bytes, note, instrument (● bell, ▲ pluck, ▬ pad), signal bar, dBm. A row flashes
   green when its note sounds; grey rows are fading out; the cyan mark is the selection.
