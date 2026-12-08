@@ -29,11 +29,17 @@ WiFi scene sonification: every access point gets a fixed note, instrument and lo
 how present it sounds. Spec, mapping formulas and key map: `DESIGN.md` (its "Decisions" block wins over the rest).
 - `include/SceneTypes.h`: data contract radio → scene → audio.
 - `lib/scene/`: scene logic (hash mapping, AP table, voice allocation, tonal center). Arduino-free; host tests in
-  `test/host/`, run with `tools/host_test.sh`.
+  `test/host/`, run with `tools/host_test.sh` (also runs the menu model's tests).
 - `src/ScanRadio.*`: passive scan worker (ESP-IDF scan API, core 0). `src/Audio.*` + `src/Synth.*`: 24 kHz render task,
-  instruments, reverb, limiter. `src/Ui.*`: screen and keys. `src/main.cpp`: wiring, live/test mode, serial commands.
+  instruments, reverb, limiter. `src/main.cpp`: wiring, live/test mode, commands, the menu's item table (`kMenu`).
+- `src/Ui.*`: all drawing (status bar, scene rows, toasts, menu), through LovyanGFX only. `src/Menu.*`: settings menu
+  model, Arduino-free. `src/Keys.*`: keyboard to command characters, with key repeat.
+- **Look at the screen without the board**: `tools/ui_preview.sh [OUT_DIR]` builds `src/Ui.cpp` + `src/Menu.cpp` against
+  the real M5GFX on the host and writes one PNG per screen plus `sheet.png` (scenario: `test/host/ui_preview.cpp`, with a
+  stand-in item table). Run it after any drawing change and read the PNGs.
 - Single-character commands work on the keyboard and over serial (`?` lists them; `t` = synthetic test scenes, `w` = dump
-  the scene table).
+  the scene table). The menu can be driven over serial too: `m` opens it, `;` `.` `,` `/` navigate, `p` = Enter, a Tab
+  character = next page, `` ` `` closes; every step logs `menu: <page> > <item> = <value>`.
 - M5Unified is pinned to 0.3.1: `SpeakerPeek` in `src/Audio.cpp` reads the speaker's internal slot layout. Recheck it
   before bumping the library. The library's speaker task has only ~480 bytes of free stack: keep its release callback tiny.
 

@@ -16,9 +16,19 @@ Give each BSSID a **fixed note, timbre signature and repeat interval**. Let walk
   `-88` and `/48` in the table. At the first test location most APs sat at -88..-95 dBm and got no voice.
 - **Scene runs in the Arduino loop task** together with the UI (no separate scene task). `k` cycles Minor → Major → Auto.
   `t` switches between the live scene and the synthetic test fixtures; `w` dumps the scene table to serial.
-- **Output profile, key `o`**: `Headphones` (default at boot, volume 32) or `Speaker` (volume 128, drone one octave up:
+- **Output profile, key `o`**: `Headphones` (default at boot, volume 15 %) or `Speaker` (volume 60 %, drone one octave up:
   B3/F#4 or D4/A4, because the small speaker cannot reproduce 120-185 Hz). Each profile keeps its own volume; a switch ramps
   over 2 s. This is voicing and level only: the board routes speaker vs jack in hardware (see `HARDWARE.md`).
+- **Volume is shown and stepped in percent** of the usable range (0–100 % = M5 speaker volume 0–216, where the limiter
+  ceiling still passes the library unclipped). `[` / `]` step 2 % and repeat while held. The status line shows a bar and
+  the percentage.
+- **Settings menu** (`m`, `Tab` or the G0 button), modelled on a monitor's on-screen menu: pages Sound / Scene / Test /
+  Device on the left, the page's items on the right, replacing the rows and the detail area while the status line stays.
+  `;` `.` move through all items as one list, `,` `/` change a value, `Enter` toggles / cycles / runs, `Tab` jumps to the
+  next page, `` ` `` / `Backspace` / `m` close, and 30 s without a key closes it. Each item acts through the same command
+  as its direct key and shows that key in its row. Direct keys keep working while the menu is open; on the scene
+  screen they answer with a 1.5 s toast in the detail area. New direct keys: `-` / `=` for screen brightness (10–100 %).
+  Nothing is persisted, so every boot starts at the quiet headphone default.
 
 ## 1. Scene and sound mapping
 

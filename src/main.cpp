@@ -3,9 +3,12 @@
 // worker runs on core 0, the renderer and the M5 speaker task on core 1 at priorities 6 and 7.
 //
 // Keys (keyboard, or the same characters over serial; Enter = p):
-//   [ ] volume -/+4   k center Minor > Major > Auto   1 2 3 mute melody / drone / wet   Space freeze
-//   ; . select row    Enter/p audition the selected slot   w dump the scene table   l log note-ons   z reset stats
+//   m / Tab / the G0 button open the settings menu (Menu.h; the item table is kMenu below). Direct keys, which also
+//   work while the menu is open and answer with a toast on the scene screen:
+//   [ ] volume -/+2 %   - = brightness   k center Minor > Major > Auto   1 2 3 mute melody / drone / wet
+//   Space freeze   ; . select row   Enter/p audition the selected slot
 //   o output profile Headphones <-> Speaker (own volume each, 2 s ramp, drone an octave up on the speaker)
+//   w dump the scene table   l log note-ons   z reset stats   K key repeat self test
 //   T / F (debug) make the next scan time out / fail its record retrieval
 //   t live <-> test mode. Test mode only: a 440 Hz sine, b one voice, c eight voices, d stress, s sweep slot 0,
 //   r release / return / release / reuse slot 0, i next instrument on slot 0.
@@ -15,6 +18,8 @@
 #include <math.h>
 #include <stdarg.h>
 #include "Audio.h"
+#include "Keys.h"
+#include "Menu.h"
 #include "Synth.h"
 #include "ScanRadio.h"
 #include "Scene.h"
@@ -27,7 +32,12 @@ using ws::Instrument;
 constexpr float kFs = ws::kSampleRate;
 constexpr uint16_t kTestGen = 0x8000;  // test-mode generations never collide with the scene's (small) numbers
 const char* const kInstName[] = {"Bell ", "Pluck", "Pad  "};
+const char* const kInstLabel[] = {"Bell", "Pluck", "Pad"};
 const char* const kModeName[] = {"Minor", "Major", "Auto"};
+const char* const kCenterLabel[] = {"B minor", "D major"};  // indexed by ws::Center
+const char* const kFxLabel[] = {"Sine 440 Hz", "One voice", "Eight voices", "Stress"};  // kFx, for the screen
+constexpr int kVolStepPct = 2, kBrightStepPct = 10, kBrightMinPct = 10;
+constexpr int64_t kToastUs = 1500000;
 
 // ---- synthetic fixtures (test mode) -----------------------------------------------------------------------------------
 struct FxVoice {
@@ -83,8 +93,11 @@ int gSel = 0;
 bool gLog = false;
 uint64_t gLastOnset[ws::kMaxVoices] = {};
 uint32_t gMinLargest = UINT32_MAX;
-uint32_t gDrawMaxUs = 0;
-uint32_t gVolTraceUntil = 0;  // print the applied volume every 100 ms while a profile ramp runs  // longest UI frame (build + draw) in the last heartbeat second
+uint32_t gDrawMaxUs = 0;  // longest UI frame (build + draw) in the last heartbeat second
+uint32_t gVolTraceUntil = 0;  // print the applied volume every 100 ms while a profile ramp runs
+int gBrightPct = 50;
+int gBattery = -1;     // percent, refreshed by the heartbeat
+bool gRedraw = false;  // a key was handled: draw now instead of at the next 100 ms tick
 
 float droneFor(float sumXUnvoiced, float xMax) {
     return powf(10.0f, (-34.0f + 7.0f * fminf(1.0f, sumXUnvoiced / 12.0f)) / 20.0f) * (0.25f + 0.75f * xMax);
@@ -139,9 +152,37 @@ void setTestMode(bool on) {
 }
 
 void printHelp() {
-    Serial.println("keys: o output HP<->SPK | [ ] vol | k center Minor>Major>Auto | 1/2/3 mute mel/drone/wet | space freeze | ; . select | "
+    Serial.println("keys: m/Tab menu (; . move | , / change | Enter/p ok | ` close) | o output HP<->SPK | [ ] vol | "
+                   "- = brightness | k center Minor>Major>Auto | 1/2/3 mute mel/drone/wet | space freeze | ; . select | "
                    "Enter/p audition | w dump scene | l log notes | z reset stats | t live<->test | test only: a sine "
                    "b one c eight d stress s sweep r release/reuse i inst");
+}
+
+// Feedback on the screen for a direct key (the serial log gets its own line).
+void toast(const char* fmt, ...) {
+    char buf[20];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    ui::toast(buf, -1, esp_timer_get_time() + kToastUs);
+}
+
+// Volume as the listener sees it: 0..100 % of the usable range 0..kMaxVolume. The library's gain is quadratic in its
+// volume value, so the percentage is not linear in amplitude: 50 % is a quarter of the full level.
+int volPct() { return (audio::volume() * 100 + audio::kMaxVolume / 2) / audio::kMaxVolume; }
+
+int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// One step up or down, landing on a multiple of `step` (the profile defaults need not be one).
+int stepPct(int pct, int dir, int step, int lo) {
+    int p = dir > 0 ? (pct / step + 1) * step : ((pct + step - 1) / step - 1) * step;
+    return clampInt(p, lo, 100);
+}
+
+void setBrightness(int pct) {
+    gBrightPct = pct;
+    M5Cardputer.Display.setBrightness((uint8_t)(pct * 255 / 100));
 }
 
 // Serial output never blocks the loop (setup sets a zero TX timeout, so a host that is connected but not reading
@@ -210,32 +251,42 @@ void dumpScene() {
 bool testOnly(char c) {
     if (gTest) return true;
     Serial.printf("'%c' works in test mode only (t)\n", c);
+    toast("Test mode only");
     return false;
 }
 
 void command(char c) {
     switch (c) {
-        case 't': setTestMode(!gTest); break;
+        case 't':
+            setTestMode(!gTest);
+            toast(gTest ? "Test scenes" : "Live WiFi");
+            break;
         case 'a': case 'b': case 'c': case 'd':
-            if (testOnly(c)) loadFixture(c - 'a');
+            if (!testOnly(c)) break;
+            loadFixture(c - 'a');
+            toast("%s", kFxLabel[gFx]);
             break;
         case 'k':
             if (gTest) {
                 gT.center = gT.center == ws::Center::Minor ? ws::Center::Major : ws::Center::Minor;
                 publishTest();
                 Serial.printf("test center %s\n", gT.center == ws::Center::Minor ? "Minor" : "Major");
+                toast("Key: %s", kCenterLabel[(int)gT.center]);
             } else {
                 auto m = (ws::CenterMode)(((int)gScene.centerMode() + 1) % 3);
                 gScene.setCenterMode(m);
                 Serial.printf("center mode %s\n", kModeName[(int)m]);
+                toast("Key: %s", m == ws::CenterMode::Auto ? "Auto" : kCenterLabel[(int)m]);
             }
             break;
         case ' ':
             if (gTest) {
                 Serial.println("freeze applies to the live scene");
+                toast("Freeze: live only");
             } else {
                 gScene.setFrozen(!gScene.frozen());
                 Serial.printf("scene %s\n", gScene.frozen() ? "frozen" : "unfrozen");
+                toast(gScene.frozen() ? "Scene frozen" : "Scene unfrozen");
             }
             break;
         case 's':
@@ -247,6 +298,7 @@ void command(char c) {
                 publishTest();
             }
             Serial.printf("sweep %s\n", gSweep ? "on" : "off");
+            toast("Sweep %s", gSweep ? "on" : "off");
             break;
         case 'r': {  // cycles: release -> same AP returns -> release -> a different AP reuses the slot
             if (!testOnly(c)) break;
@@ -255,9 +307,11 @@ void command(char c) {
             if (v.active) {
                 v.active = false;
                 Serial.println("slot 0 released (6 s fade)");
+                toast("Slot 0 released");
             } else if (step++ % 2 == 0 && v.generation) {
                 v.active = true;
                 Serial.printf("slot 0 returns: same gen %u (fade reverses, strike after entryDelay)\n", v.generation);
+                toast("Slot 0 returns");
             } else {
                 static const uint8_t kNotes[] = {62, 64, 66, 69, 71, 74, 76, 78, 81, 83};
                 int k = 0;
@@ -276,6 +330,7 @@ void command(char c) {
                 }
                 Serial.printf("slot 0 reused: new gen %u midi %u (400 ms tail, then new admission)\n", v.generation,
                               v.midi);
+                toast("Slot 0 reused");
             }
             publishTest();
             break;
@@ -285,17 +340,28 @@ void command(char c) {
             gT.voice[0].inst = (Instrument)(((int)gT.voice[0].inst + 1) % 3);
             publishTest();
             Serial.printf("slot 0 instrument -> %s (from next strike)\n", kInstName[(int)gT.voice[0].inst]);
+            toast("Slot 0: %s", kInstLabel[(int)gT.voice[0].inst]);
             break;
         case '1': case '2': case '3': {
             auto b = (audio::Bus)(c - '1');
             audio::setMute(b, !audio::muted(b));
             Serial.printf("mute mel %d drone %d wet %d\n", audio::muted(audio::Bus::Melody),
                           audio::muted(audio::Bus::Drone), audio::muted(audio::Bus::Wet));
+            static const char* const kBus[] = {"Melody", "Drone", "Reverb"};
+            toast("%s %s", kBus[c - '1'], audio::muted(b) ? "off" : "on");
             break;
         }
-        case '[': case ']':
-            audio::setVolume(audio::volume() + (c == ']' ? 4 : -4));
-            Serial.printf("volume %d\n", audio::volume());
+        case '[': case ']': {
+            int pct = stepPct(volPct(), c == ']' ? 1 : -1, kVolStepPct, 0);
+            audio::setVolume((pct * audio::kMaxVolume + 50) / 100);
+            Serial.printf("volume %d%% (%d)\n", pct, audio::volume());
+            ui::toast("Volume", pct, esp_timer_get_time() + kToastUs);
+            break;
+        }
+        case '-': case '=':
+            setBrightness(stepPct(gBrightPct, c == '=' ? 1 : -1, kBrightStepPct, kBrightMinPct));
+            Serial.printf("brightness %d%%\n", gBrightPct);
+            ui::toast("Bright", gBrightPct, esp_timer_get_time() + kToastUs);
             break;
         case ';': gSel = (gSel + ws::kMaxVoices - 1) % ws::kMaxVoices; break;
         case '.': gSel = (gSel + 1) % ws::kMaxVoices; break;
@@ -307,11 +373,12 @@ void command(char c) {
             gVolTraceUntil = millis() + 2500;
             Serial.printf("output %s: volume %d -> %d over 2 s, drone %s octave\n", spk ? "SPEAKER" : "HEADPHONES",
                           audio::appliedVolume(), audio::volume(), spk ? "upper" : "lower");
+            toast("Output: %s", spk ? "Speaker" : "Headphones");
             break;
         }
         case 'K': {  // debug: key-repeat self test (no hands needed)
-            char log[200];
-            bool ok = ui::keySelfTest(log, sizeof log);
+            char log[320];
+            bool ok = keys::selfTest(log, sizeof log);
             Serial.printf("key self test %s: %s\n", ok ? "PASS" : "FAIL", log);
             break;
         }
@@ -319,18 +386,116 @@ void command(char c) {
             radio::debugInject(c);
             Serial.printf("radio: next scan will %s\n", c == 'T' ? "time out" : "fail to read its records");
             break;
-        case 'l': gLog = !gLog; Serial.printf("note log %s\n", gLog ? "on" : "off"); break;
-        case 'z': audio::resetStats(); Serial.println("stats reset"); break;
+        case 'l':
+            gLog = !gLog;
+            Serial.printf("note log %s\n", gLog ? "on" : "off");
+            toast("Note log %s", gLog ? "on" : "off");
+            break;
+        case 'z':
+            audio::resetStats();
+            Serial.println("stats reset");
+            toast("Stats reset");
+            break;
         case '?': case 'h': printHelp(); break;
         default: break;
     }
 }
 
+// ---- settings menu -----------------------------------------------------------------------------------------------------
+// Every item acts through command(), like its direct key, so both paths share behaviour and serial logging.
+using menu::Kind;
+
+void onOff(menu::Value& v, bool on) {
+    v.level = on;
+    snprintf(v.text, sizeof v.text, on ? "On" : "Off");
+}
+void percent(menu::Value& v, int pct) {
+    v.level = pct;
+    snprintf(v.text, sizeof v.text, "%d%%", pct);
+}
+void label(menu::Value& v, const char* s) { snprintf(v.text, sizeof v.text, "%s", s); }
+bool inTest() { return gTest; }
+
+const char* const kPages[] = {"Sound", "Scene", "Test", "Device"};
+const menu::Item kMenu[] = {
+    {0, "Volume", "[ ]", Kind::Slider, [](menu::Value& v) { percent(v, volPct()); },
+     [](int d) { command(d < 0 ? '[' : ']'); }, nullptr},
+    {0, "Output", "o", Kind::Choice,
+     [](menu::Value& v) { label(v, audio::outputProfile() == audio::Output::Speaker ? "Speaker" : "Headphones"); },
+     [](int) { command('o'); }, nullptr},
+    {0, "Melody", "1", Kind::Toggle, [](menu::Value& v) { onOff(v, !audio::muted(audio::Bus::Melody)); },
+     [](int) { command('1'); }, nullptr},
+    {0, "Drone", "2", Kind::Toggle, [](menu::Value& v) { onOff(v, !audio::muted(audio::Bus::Drone)); },
+     [](int) { command('2'); }, nullptr},
+    {0, "Reverb", "3", Kind::Toggle, [](menu::Value& v) { onOff(v, !audio::muted(audio::Bus::Wet)); },
+     [](int) { command('3'); }, nullptr},
+
+    {1, "Key", "k", Kind::Choice,
+     [](menu::Value& v) {
+         if (gTest) return label(v, kCenterLabel[(int)gT.center]);
+         ws::SceneStatus st = gScene.status(millis());
+         if (st.mode != ws::CenterMode::Auto) return label(v, kCenterLabel[(int)st.mode]);
+         snprintf(v.text, sizeof v.text, "Auto (%s)", st.center == ws::Center::Minor ? "Bm" : "D");
+     },
+     [](int d) {  // 'k' steps forward: back = forward twice through the three live modes (test has only two)
+         command('k');
+         if (d < 0 && !gTest) command('k');
+     },
+     nullptr},
+    {1, "Freeze", "Spc", Kind::Toggle, [](menu::Value& v) { onOff(v, gScene.frozen()); }, [](int) { command(' '); },
+     [] { return !gTest; }},
+
+    {2, "Test mode", "t", Kind::Toggle, [](menu::Value& v) { onOff(v, gTest); }, [](int) { command('t'); }, nullptr},
+    {2, "Test scene", "a-d", Kind::Choice, [](menu::Value& v) { label(v, kFxLabel[gFx]); },
+     [](int d) { command((char)('a' + (gFx + (d < 0 ? 3 : 1)) % 4)); }, inTest},
+    {2, "Sweep", "s", Kind::Toggle, [](menu::Value& v) { onOff(v, gSweep); }, [](int) { command('s'); }, inTest},
+    {2, "Instrument", "i", Kind::Choice, [](menu::Value& v) { label(v, kInstLabel[(int)gT.voice[0].inst]); },
+     [](int d) {
+         command('i');
+         if (d < 0) command('i');
+     },
+     inTest},
+    {2, "Slot 0", "r", Kind::Action, [](menu::Value& v) { label(v, gT.voice[0].active ? "Release" : "Bring back"); },
+     [](int) { command('r'); }, inTest},
+
+    {3, "Brightness", "- =", Kind::Slider, [](menu::Value& v) { percent(v, gBrightPct); },
+     [](int d) { command(d < 0 ? '-' : '='); }, nullptr},
+    {3, "Battery", "", Kind::Info,
+     [](menu::Value& v) {
+         if (gBattery < 0) return label(v, "--");
+         snprintf(v.text, sizeof v.text, "%d%%", gBattery);
+     },
+     nullptr, nullptr},
+    {3, "Free RAM", "", Kind::Info,
+     [](menu::Value& v) { snprintf(v.text, sizeof v.text, "%u KB", (unsigned)(ESP.getFreeHeap() / 1024)); }, nullptr,
+     nullptr},
+    {3, "Build", "", Kind::Info, [](menu::Value& v) { label(v, __DATE__); }, nullptr, nullptr},
+};
+
+// One key, from the keyboard, the G0 button or serial: the menu takes its own keys, the rest are direct commands.
+void handleKey(char c, uint32_t ms) {
+    bool wasOpen = menu::isOpen();
+    bool used = menu::key(c, ms);
+    if (!used) command(c);
+    if (menu::isOpen() != wasOpen) {
+        Serial.printf("menu %s\n", wasOpen ? "closed" : "open");
+    } else if (used) {  // the selection or its value changed
+        static menu::View v;
+        menu::view(v);
+        const menu::Row& r = v.rows[v.sel];
+        Serial.printf("menu: %s > %s = %s\n", v.pages[v.page], r.label, r.value.text);
+    }
+    gRedraw = true;
+}
+
 void buildFrame(ui::Frame& f) {
     memset(&f, 0, sizeof f);
+    f.nowUs = esp_timer_get_time();
     f.test = gTest;
     f.selected = gSel;
-    f.volume = audio::volume();
+    f.volumePct = volPct();
+    f.battery = gBattery;
+    menu::view(f.menu);
     f.speaker = audio::outputProfile() == audio::Output::Speaker;
     f.muteMel = audio::muted(audio::Bus::Melody);
     f.muteDrone = audio::muted(audio::Bus::Drone);
@@ -406,7 +571,17 @@ void setup() {
     Serial.setTxBufferSize(4096);  // before begin(): otherwise begin() creates a 256-byte ring
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);  // never wait for the host: a stalled reader drops text instead of stalling the loop
-    ui::begin();
+    auto& d = M5Cardputer.Display;
+    // Landscape, 240x135. Older M5GFX needs rotation 1 for that; 0.3.x gives the Cardputer panel a rotation offset of
+    // 1, so there rotation 1 is portrait (135 px wide, everything right of x = 135 is lost) and landscape is 0.
+    d.setRotation(1);
+    if (d.width() < d.height()) d.setRotation(0);
+    // The menu's brightness steps start from the library's default, rounded to a step.
+    setBrightness(clampInt((d.getBrightness() * 100 / 255 + kBrightStepPct / 2) / kBrightStepPct * kBrightStepPct,
+                           kBrightMinPct, 100));
+    gBattery = M5.Power.getBatteryLevel();
+    ui::begin(d);
+    menu::begin(kPages, sizeof kPages / sizeof kPages[0], kMenu, sizeof kMenu / sizeof kMenu[0]);
     Serial.printf("wifi-sounds, board=%d, mapping v%u\n", (int)M5.getBoard(), (unsigned)ws::mapping::kVersion);
     if (!audio::begin()) Serial.println("audio::begin FAILED");
     if (!radio::begin()) Serial.println("radio::begin FAILED");
@@ -421,16 +596,24 @@ void loop() {
     M5Cardputer.update();
     uint32_t ms = millis();
 
-    char keys[8];
-    int nk = ui::readKeys(keys, sizeof keys);
+    char pressed[8];
+    int nk = keys::read(ms, pressed, sizeof pressed);
     for (int i = 0; i < nk; i++) {
-        Serial.printf("key '%c'\n", keys[i]);  // tells keyboard input apart from serial commands in logs
-        command(keys[i]);
+        char c = pressed[i];  // logged to tell keyboard input apart from serial commands
+        Serial.printf(c >= ' ' ? "key '%c'\n" : "key 0x%02x\n", c);
+        handleKey(c, ms);
+    }
+    if (M5Cardputer.BtnA.wasPressed()) {  // G0: the menu button
+        Serial.println("key G0");
+        handleKey(keys::kMenu, ms);
     }
     while (Serial.available()) {
         char c = (char)Serial.read();
-        if (c != '\n' && c != '\r') command(c);
+        if (c != '\n' && c != '\r') handleKey(c, ms);
     }
+    bool menuWasOpen = menu::isOpen();
+    menu::tick(ms);
+    if (menuWasOpen && !menu::isOpen()) Serial.println("menu closed (idle)");
 
     // scene: ingest every completed (or failed) scan, also in test mode so the table stays current
     if (radio::poll(gGen)) {
@@ -476,7 +659,8 @@ void loop() {
     }
 
     static uint32_t lastDraw = 0, beat = 0;
-    if (ms - lastDraw >= 100) {
+    if (gRedraw || ms - lastDraw >= 100) {
+        gRedraw = false;
         lastDraw = ms;
         static ui::Frame f;
         int64_t d0 = esp_timer_get_time();
@@ -489,6 +673,7 @@ void loop() {
     if (largest < gMinLargest) gMinLargest = largest;
     if (ms - beat >= 1000) {  // heartbeat: proves the app runs and serial works
         beat = ms;
+        gBattery = M5.Power.getBatteryLevel();
         audio::Stats st;
         audio::getStats(st);
         static uint64_t clk0 = 0;
@@ -501,14 +686,15 @@ void loop() {
         float rate = st.snapUs > us0 + 1000000 ? (st.sampleClock - clk0) * 1e6f / (st.snapUs - us0) : 0;
         Serial.printf("[%lu s] heap %u min %u big %u minbig %u bat %d%% | %s | win rt %.2f/%.2f ms gap %.1f lim %.1f "
                       "dB | cum n %u rt %.2f/p99 %.2f/max %.2f ms lim %.1f dB | late %u under %u fail %u drop %u | "
-                      "tot under %u late %u max %.2f | %s vol %d (now %d) | drone %.1f/%.1f Hz maj %.2f hi %.2f | clk "
+                      "tot under %u late %u max %.2f | %s vol %d%% = %d (now %d) | drone %.1f/%.1f Hz maj %.2f hi %.2f | clk "
                       "%.1f Hz\n",
                       (unsigned long)(ms / 1000), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
-                      (unsigned)largest, (unsigned)gMinLargest, (int)M5.Power.getBatteryLevel(),
+                      (unsigned)largest, (unsigned)gMinLargest, gBattery,
                       gTest ? "test" : "live", st.winMeanMs, st.winMaxMs, st.winRelGapMaxMs, st.winLimDb, st.blocks,
                       st.meanMs, st.p99Ms, st.maxMs, st.limDb, st.late, st.underruns, st.enqueueFails,
                       st.eventsDropped, st.underrunsTotal, st.lateTotal, st.maxMsTotal,
-                      audio::outputProfile() == audio::Output::Speaker ? "SPK" : "HP", audio::volume(), st.volumeNow,
+                      audio::outputProfile() == audio::Output::Speaker ? "SPK" : "HP", volPct(), audio::volume(),
+                      st.volumeNow,
                       synth::Drone::pairHz(dPair, 0), synth::Drone::pairHz(dPair, 1), st.droneMajor, st.droneHigh, rate);
         radio::Stats rs;
         radio::getStats(rs);

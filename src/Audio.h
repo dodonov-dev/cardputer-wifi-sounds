@@ -8,8 +8,8 @@
 
 namespace audio {
 
-constexpr uint8_t kStartVolume = 32;          // M5 speaker master volume at boot, headphones profile (0..255)
-constexpr uint8_t kSpeakerStartVolume = 128;  // speaker profile's volume until the user changes it
+constexpr uint8_t kStartVolume = 32;          // M5 speaker master volume at boot, headphones profile (0..255): 15 %
+constexpr uint8_t kSpeakerStartVolume = 130;  // speaker profile's volume until the user changes it: 60 %
 // Library gain at the jack is ~2*(v/255)^2 * 0.98 of the PCM value (mono path doubles, magnification 16), so above
 // this the -3 dBFS limiter ceiling would clip inside the speaker task.
 constexpr uint8_t kMaxVolume = 216;
