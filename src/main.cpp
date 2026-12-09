@@ -588,6 +588,7 @@ void setup() {
     radio::Stats rs;
     radio::getStats(rs);
     Serial.printf("wifi country %s, channels %u-%u\n", rs.country, rs.schan, rs.schan + rs.nchan - 1);
+    gT.center = ws::Center::Major;  // test scenes start in the live default
     gForcePublish = true;
     printHelp();
 }

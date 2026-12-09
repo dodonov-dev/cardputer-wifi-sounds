@@ -3,8 +3,8 @@
 Turns the WiFi around you into music on an M5Stack **Cardputer ADV**. Every access point gets a fixed note, instrument
 and loop period; its signal strength sets how present it sounds. Walk around and the mix changes.
 
-Up to 8 access points sound at once, over a drone. All notes come from one pentatonic scale, so any combination is
-consonant.
+Up to 8 access points sound at once, over a deep drone in D major, in a long reverb. All notes come from one
+pentatonic scale, so any combination is consonant.
 
 ## Controls
 
@@ -27,7 +27,7 @@ on the main screen the bottom lines confirm the change for a moment.
 | `[` `]` | Volume down / up in 2 % steps (hold to repeat) |
 | `o` | Output profile: Headphones ↔ Speaker (each keeps its own volume) |
 | `1` `2` `3` | Mute melody / drone / reverb |
-| `k` | Tonal center: Minor → Major → Auto |
+| `k` | Tonal center: Major (default) → Auto → Minor |
 | `Space` | Freeze the scene (it keeps playing, scans are ignored) |
 | `;` `.` | Select row up / down |
 | `Enter` | Play the selected voice once |

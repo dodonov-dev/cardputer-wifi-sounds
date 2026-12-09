@@ -49,7 +49,8 @@ using synth::kBlock;
 constexpr int kBufs = 3;
 constexpr uint8_t kCh = 0;  // M5 speaker virtual channel used by the stream
 constexpr int kCore = 1, kRenderPrio = 6, kSpeakerPrio = 7;
-constexpr float kMaster = 0.65f, kDroneSend = 0.35f, kToneAmp = 0.25f;
+constexpr float kMaster = 0.65f, kDroneSend = 0.50f, kToneAmp = 0.25f;
+constexpr float kResDry = 0.60f, kResSend = 0.80f;  // sympathetic resonance (synth::Resonance) into the dry mix / room
 constexpr float kFadeInSec = 2.0f, kFadeOutSec = 6.0f, kStealSec = 0.4f, kXSec = 0.8f, kMuteSec = 0.1f;
 constexpr uint32_t kMinPeriod = 2 * kBlock;  // defensive: a zero period would spin the onset loop
 constexpr int kWinBlocks = 94;               // stats window, ~1.003 s
@@ -120,6 +121,7 @@ synth::Ramp gAudFade;   // 1 while the audition sounds; a re-press fades the old
 int gAudPending = -1;   // slot waiting for that fade to finish
 synth::Drone gDrone;
 synth::Room gRoom;
+synth::Resonance gRes;
 synth::Limiter gLim;
 synth::Ramp gMuteR[3], gStartR, gToneR;
 uint32_t gTonePh = 0;
@@ -488,6 +490,13 @@ void renderBlock(int b) {
         gAudLp.z = z;
     }
 
+    // The melody so far (slots and audition, with the melody mute folded in) drives the sympathetic resonators.
+    gRes.process(gDry, gTmp, kBlock, gDrone.majorMix());
+    for (int i = 0; i < kBlock; i++) {
+        gDry[i] += kResDry * gTmp[i];
+        gWet[i] += kResSend * gTmp[i];
+    }
+
     {  // always rendered: its gain and centre ramps must advance while silent (render returns early when silent)
         memset(gTmp, 0, sizeof gTmp);
         gDrone.render(gTmp, kBlock);
@@ -575,6 +584,7 @@ void renderTask(void*) {
 bool begin() {
     synth::init();
     gRoom.init();
+    gRes.init();
     gLim.init();
     memset(&gCum, 0, sizeof gCum);
     gCum.minGain = 1;

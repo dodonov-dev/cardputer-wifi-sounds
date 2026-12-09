@@ -4,9 +4,23 @@ Give each BSSID a **fixed note, timbre signature and repeat interval**. Let walk
 
 ## Decisions on top of this spec (these win where they differ from the text below)
 
-- **Default tonal center is B minor pentatonic** (B D E F# A, drone B2/F#3): warm, and any combination of voices is
-  consonant. The center mode is a setting: `Minor` (default), `Major` (D, same five notes, drone D3/A3) and `Auto`
+- **Default tonal center is D major pentatonic** (D E F# A B, drone on D): bright, and any combination of voices is
+  consonant. The center mode is a setting: `Major` (default), `Minor` (B, same five notes, drone on B) and `Auto`
   (the voting rule in the table). The note set never changes, so a router keeps its pitch in every mode.
+- **Sound character: major, deep, reverberant, slightly resonant.** These replace the matching numbers in sections 1-2:
+  - *Drone*: an open triad over a sub-octave instead of root + fifth. Root, fifth, the third an octave up and the root
+    an octave down at weights 0.42 / 0.18 / 0.10 / 0.30: D3 A3 F#4 over D2 (Major), B2 F#3 D4 over B1 (Minor). The
+    third states the mode, the sub-octave gives the depth. The speaker profile plays all four an octave higher.
+  - *Instruments*: each carries a partial one octave below its note (the mapped note is unchanged). Bell: carrier 0.7
+    with a 1.1 s time constant over a hum tone at `f/2`, 0.3, 1.6 s; it ends at 4.9 s, inside the shortest loop period.
+    Pluck: `f, 2f, 3f, f/2` at `1, 0.28, 0.10+0.10v, 0.35` with 1000 / 210 / 110 / 1400 ms, ending at 4.5 s. Pad:
+    0.52 / 0.20 (detuned) / 0.28 (`f/2`).
+  - *Room*: FDN lines of 1,009 / 1,249 / 1,489 / 1,801 samples (a larger space), nominal RT60 6 s, 2.4 kHz feedback
+    low-pass, 70 Hz return high-pass. Reverb send `g*(0.30+0.70*(1-x)^2)`, drone send 50 %.
+  - *Sympathetic resonance*: the melody feeds ten two-pole resonators on D3 E3 F#3 A3 B3 and D4 E4 F#4 A4 B4, unit
+    gain at their note, ringing 8 s (T60). They hold what was just played as a quiet chord of sines; the notes of the
+    current tonic triad resonate at full weight, the other two at 0.4. Mixed at 0.6 into the dry sum and 0.8 into the
+    room.
 - **Shared data contract** lives in `include/SceneTypes.h`. The scene logic is an Arduino-free library in `lib/scene/`
   with host tests in `test/host/`; the renderer derives gain, cutoff and reverb send from presence `x`.
 - **Audio block size** starts at 256 samples. If scanning causes queue starvation, raise it to 512 before anything else.

@@ -93,7 +93,7 @@ Scene::Scene() {
     haveScan_ = false;
     stale_ = false;
     frozen_ = false;
-    mode_ = CenterMode::Minor;
+    mode_ = CenterMode::Major;
     autoInit_ = false;
     autoCenter_ = Center::Major;
     autoHolding_ = false;

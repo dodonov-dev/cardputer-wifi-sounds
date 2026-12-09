@@ -249,7 +249,7 @@ static void testOneAp() {
     CHECK(t.voice[0].active && t.voice[0].generation == 1 && sameMac(t.voice[0].bssid, mac(7)));
     for (int k = 1; k < kMaxVoices; ++k) CHECK(!t.voice[k].active && t.voice[k].generation == 0);
     NEAR(t.voice[0].x, 35.0 / 55, 1e-6);
-    CHECK(t.center == Center::Minor);  // default mode
+    CHECK(t.center == Center::Major);  // default mode
     NEAR(t.droneGain, pow(10, -34 / 20.0) * (0.25 + 0.75 * 35.0 / 55), 1e-6);
     SceneStatus st = s.status(1500);
     CHECK(st.voiced == 1 && st.seen == 1 && st.tableSize == 1 && st.scanAgeMs == 1000 && !st.stale);
@@ -532,14 +532,14 @@ static void testCenter() {
     begin(0);
     addId(1, -50);
     s.ingest(G);
-    CHECK(s.targets().center == Center::Minor);
+    CHECK(s.targets().center == Center::Major);  // default mode
     uint32_t seq = s.targets().seq;
-    s.setCenterMode(CenterMode::Major);
-    CHECK(s.targets().center == Center::Major && s.targets().seq == seq + 1);
-    s.setCenterMode(CenterMode::Major);
-    CHECK(s.targets().seq == seq + 1);  // no change, no publish
     s.setCenterMode(CenterMode::Minor);
-    CHECK(s.targets().center == Center::Minor);
+    CHECK(s.targets().center == Center::Minor && s.targets().seq == seq + 1);
+    s.setCenterMode(CenterMode::Minor);
+    CHECK(s.targets().seq == seq + 1);  // no change, no publish
+    s.setCenterMode(CenterMode::Major);
+    CHECK(s.targets().center == Center::Major);
 
     // Auto: initial tie -> D major.
     const int maj1 = idWithHome(Center::Major, 1000), maj2 = idWithHome(Center::Major, maj1 + 1),
