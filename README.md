@@ -35,7 +35,9 @@ on the main screen the bottom lines confirm the change for a moment.
 | `t` | Live ↔ test mode (synthetic scenes) |
 
 The speaker switches off by itself when headphones are plugged in. `o` only adapts level and drone octave to the output;
-it starts on Headphones at 15 %. Settings are not saved: every start begins with the defaults.
+it starts on Headphones at 25 % (Speaker: 65 %). Volume is linear in dB (each 2 % step is 1.2 dB) and 100 % is as
+loud as the board gets: above 80 % the sound is pushed into the limiter, so the loudest notes get slightly compressed.
+Settings are not saved: every start begins with the defaults.
 
 Test mode only: `a` 440 Hz sine, `b` one voice, `c` eight voices, `d` stress, `s` sweep slot 0, `i` next instrument on
 slot 0, `r` release / return / reuse slot 0.

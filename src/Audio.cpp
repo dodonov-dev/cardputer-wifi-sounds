@@ -67,7 +67,7 @@ StackType_t gStack[4096];  // bytes on ESP-IDF
 std::atomic<TaskHandle_t> gTask{nullptr};
 
 std::atomic<bool> gMute[3];
-std::atomic<int> gVol[2] = {{kStartVolume}, {kSpeakerStartVolume}};  // per Output profile
+std::atomic<int> gVol[2] = {{kStartVolumePct}, {kSpeakerStartVolumePct}};  // per Output profile, %
 std::atomic<int> gProfile{(int)Output::Headphones};
 std::atomic<int> gAuditionReq{-1};
 std::atomic<bool> gToneOn{false};
@@ -126,10 +126,12 @@ synth::Limiter gLim;
 synth::Ramp gMuteR[3], gStartR, gToneR;
 uint32_t gTonePh = 0;
 uint64_t gClock = 0;
-int gVolCur = kStartVolume;        // applied to the M5 speaker
-std::atomic<int> gVolApplied{kStartVolume};
-float gVolCurF = kStartVolume, gVolRate = 1.0f;  // ramp position and steps per block
-int gVolLastTarget = kStartVolume, gProfSeen = (int)Output::Headphones;
+constexpr float kVolStepPerBlock = 0.5f;  // % per block for [ ] (a 2 % step takes 43 ms)
+int gVolCur = -1;                          // M5 speaker volume applied (-1 = not yet)
+float gDrive = 1, gDriveDb = 0;            // gain into the limiter applied at the end of the last block
+std::atomic<float> gVolApplied{(float)kStartVolumePct};
+float gVolCurF = kStartVolumePct, gVolRate = kVolStepPerBlock;  // ramp position (%) and % per block
+int gVolLastTarget = kStartVolumePct, gProfSeen = (int)Output::Headphones;
 uint32_t gCpuMhz = 240;
 
 struct Acc {
@@ -142,6 +144,8 @@ struct Acc {
 uint32_t gWinN = 0, gWinMax = 0;
 uint64_t gWinSum = 0;
 float gWinMinGain = 1;
+float gWinPk = 0, gCumPk = 0;  // mix peak (absolute, full scale 1) before the limiter: last window / since reset
+double gWinSq = 0;             // sum of squares over the window, for its RMS
 uint32_t gBaseUnder = 0, gBaseFail = 0, gBaseLate = 0, gBaseDrop = 0;
 uint32_t gMaxTotal = 0;
 
@@ -366,6 +370,9 @@ void publishStats() {
     s.winMeanMs = gWinN ? cycMs(gWinSum) / gWinN : 0;
     s.winMaxMs = cycMs(gWinMax);
     s.winLimDb = 20.0f * log10f(gWinMinGain);
+    s.winPkDb = 20.0f * log10f(fmaxf(gWinPk, 1e-6f));
+    s.winRmsDb = 10.0f * log10f(fmaxf((float)(gWinSq / (gWinN ? gWinN * kBlock : 1)), 1e-12f));
+    s.pkDb = 20.0f * log10f(fmaxf(gCumPk, 1e-6f));
     s.winRelGapMaxMs = gRelGapMaxUs.exchange(0, std::memory_order_relaxed) / 1000.0f;
     s.blocks = gCum.n;
     s.meanMs = gCum.n ? cycMs(gCum.sum) / gCum.n : 0;
@@ -389,7 +396,9 @@ void publishStats() {
     s.maxMsTotal = cycMs(gMaxTotal);
     s.sampleClock = gClock;
     s.snapUs = esp_timer_get_time();
-    s.volumeNow = (uint8_t)gVolCur;
+    s.volumeNow = gVolCurF;
+    s.m5Volume = (uint8_t)(gVolCur < 0 ? 0 : gVolCur);
+    s.driveDb = gDriveDb;
     s.droneMajor = gDrone.majorMix();
     s.droneHigh = gDrone.highMix();
 
@@ -401,12 +410,15 @@ void publishStats() {
     gWinSum = 0;
     gWinMax = 0;
     gWinMinGain = 1;
+    gWinPk = 0;
+    gWinSq = 0;
 }
 
 void renderBlock(int b) {
     if (gResetReq.exchange(false)) {
         memset(&gCum, 0, sizeof gCum);
         gCum.minGain = 1;
+        gCumPk = 0;
         gBaseUnder = gUnderruns.load();
         gBaseFail = gEnqFails.load();
         gBaseLate = gLate.load();
@@ -437,17 +449,20 @@ void renderBlock(int b) {
         gDrone.setHighOctave(prof == (int)Output::Speaker);
         gVolRate = fmaxf(fabsf(vt - gVolCurF) * synth::kBlockSec / 2.0f, 0.01f);
     } else if (vt != gVolLastTarget) {
-        gVolRate = 1.0f;
+        gVolRate = kVolStepPerBlock;
     }
     gVolLastTarget = vt;
-    if (gVolCurF != vt) {
+    float drive0 = gDrive;
+    if (gVolCurF != vt || gVolCur < 0) {
         gVolCurF = vt > gVolCurF ? fminf(gVolCurF + gVolRate, (float)vt) : fmaxf(gVolCurF - gVolRate, (float)vt);
-        int v = (int)lrintf(gVolCurF);
+        uint8_t v;
+        volumeStages(gVolCurF, v, gDriveDb);
+        gDrive = powf(10.0f, gDriveDb / 20.0f);
         if (v != gVolCur) {
             gVolCur = v;
-            M5.Speaker.setVolume((uint8_t)v);
-            gVolApplied.store(v, std::memory_order_relaxed);
+            M5.Speaker.setVolume(v);
         }
+        gVolApplied.store(gVolCurF, std::memory_order_relaxed);
     }
     // audition(): the last request before a block wins. A note still sounding is faded out over one block (10.7 ms)
     // and the new one starts in the next block, so a re-press never clicks.
@@ -522,6 +537,20 @@ void renderBlock(int b) {
         }
     }
 
+    float pk = 0, sq = 0;
+    for (int i = 0; i < kBlock; i++) {
+        float a = fabsf(gDry[i]);
+        pk = a > pk ? a : pk;
+        sq += gDry[i] * gDry[i];
+    }
+    if (pk > gWinPk) gWinPk = pk;
+    if (pk > gCumPk) gCumPk = pk;
+    gWinSq += sq;
+
+    if (drive0 != 1.0f || gDrive != 1.0f) {  // drive, interpolated over the block
+        float d = drive0, dd = (gDrive - drive0) / kBlock;
+        for (int i = 0; i < kBlock; i++, d += dd) gDry[i] *= d;
+    }
     gLim.process(gDry, kBlock);
     int16_t* out = gPcm[b];
     for (int i = 0; i < kBlock; i++) {
@@ -603,7 +632,10 @@ bool begin() {
     spk.config(cfg);
     gDmaLatencyUs = (int64_t)cfg.dma_buf_count * cfg.dma_buf_len * 1000000 / cfg.sample_rate;
     spk.setBufferReleaseCallback(nullptr, onRelease);  // before the first play*()
-    spk.setVolume(kStartVolume);
+    uint8_t v0;
+    float d0;
+    volumeStages(kStartVolumePct, v0, d0);
+    spk.setVolume(v0);
     spk.setChannelVolume(kCh, 255);
     if (!spk.begin()) return false;
     return xTaskCreateStaticPinnedToCore(renderTask, "render", sizeof gStack, nullptr, kRenderPrio, gStack, &gTcb,
@@ -614,11 +646,22 @@ void publish(const ws::SceneTargets& t) { xQueueOverwrite(gQ, &t); }
 
 void setMute(Bus b, bool m) { gMute[(int)b].store(m); }
 bool muted(Bus b) { return gMute[(int)b].load(); }
-void setVolume(int v) { gVol[gProfile.load()].store(v < 0 ? 0 : (v > kMaxVolume ? kMaxVolume : v)); }
-uint8_t volume() { return (uint8_t)gVol[gProfile.load()].load(); }
+float volumeGain(float pct) {
+    if (pct <= 0) return 0;
+    if (pct > 100) pct = 100;
+    float a = powf(10.0f, (kDriveDb - kVolRangeDb * (1.0f - pct / 100.0f)) / 20.0f);
+    return pct < kVolTaperPct ? a * pct / kVolTaperPct : a;
+}
+void volumeStages(float pct, uint8_t& m5Volume, float& driveDb) {
+    float a = volumeGain(pct);
+    m5Volume = (uint8_t)lrintf(kUnityVolume * sqrtf(fminf(a, 1.0f)));  // the library's gain is quadratic
+    driveDb = a > 1.0f ? 20.0f * log10f(a) : 0.0f;
+}
+void setVolume(int pct) { gVol[gProfile.load()].store(pct < 0 ? 0 : (pct > 100 ? 100 : pct)); }
+int volume() { return gVol[gProfile.load()].load(); }
 void setOutputProfile(Output o) { gProfile.store((int)o); }
 Output outputProfile() { return (Output)gProfile.load(); }
-uint8_t appliedVolume() { return (uint8_t)gVolApplied.load(); }
+float appliedVolume() { return gVolApplied.load(); }
 void audition(int slot) { gAuditionReq.store(slot); }
 void setTestTone(bool on, float hz) {
     gToneHz.store(hz);

@@ -30,12 +30,17 @@ Give each BSSID a **fixed note, timbre signature and repeat interval**. Let walk
   `-88` and `/48` in the table. At the first test location most APs sat at -88..-95 dBm and got no voice.
 - **Scene runs in the Arduino loop task** together with the UI (no separate scene task). `k` cycles Minor → Major → Auto.
   `t` switches between the live scene and the synthetic test fixtures; `w` dumps the scene table to serial.
-- **Output profile, key `o`**: `Headphones` (default at boot, volume 15 %) or `Speaker` (volume 60 %, drone one octave up:
+- **Output profile, key `o`**: `Headphones` (default at boot, volume 25 %) or `Speaker` (volume 65 %, drone one octave up:
   B3/F#4 or D4/A4, because the small speaker cannot reproduce 120-185 Hz). Each profile keeps its own volume; a switch ramps
   over 2 s. This is voicing and level only: the board routes speaker vs jack in hardware (see `HARDWARE.md`).
-- **Volume is shown and stepped in percent** of the usable range (0–100 % = M5 speaker volume 0–216, where the limiter
-  ceiling still passes the library unclipped). `[` / `]` step 2 % and repeat while held. The status line shows a bar and
-  the percentage.
+- **Volume is shown and stepped in percent, linear in dB, and 100 % is the loudest the hardware plays.** 0–100 % spans
+  60 dB (2 % = 1.2 dB; below 4 % it tapers to silence). Up to 80 % it sets the M5 speaker volume (0–216; at 216 the
+  limiter's −3 dBFS ceiling reaches digital full scale, and more would clip in the library's mixer). From 80 % to 100 % the
+  M5 volume stays at 216 and the rest is drive into the limiter, up to +12 dB. The live mix measured peaks of −19 dBFS
+  median, −15 p90 and −10.5 max going into the limiter, so the old maximum left it idle. With +12 dB the p90 peaks reach
+  the ceiling and the loudest are limited by about 4.5 dB. The ES8311's DAC volume stays at 0 dB: it sits after the limiter, so
+  any gain there would clip. The NS4150B amp has a fixed gain. The heartbeat prints the mix peak/RMS (`mix pk … rms …`) and
+  the applied stages. `[` / `]` step 2 % and repeat while held. The status line shows a bar and the percentage.
 - **Settings menu** (`m`, `Tab` or the G0 button), modelled on a monitor's on-screen menu: pages Sound / Scene / Test /
   Device on the left, the page's items on the right, replacing the rows and the detail area while the status line stays.
   `;` `.` move through all items as one list, `,` `/` change a value, `Enter` toggles / cycles / runs, `Tab` jumps to the

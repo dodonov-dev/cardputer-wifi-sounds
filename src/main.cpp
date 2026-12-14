@@ -168,9 +168,8 @@ void toast(const char* fmt, ...) {
     ui::toast(buf, -1, esp_timer_get_time() + kToastUs);
 }
 
-// Volume as the listener sees it: 0..100 % of the usable range 0..kMaxVolume. The library's gain is quadratic in its
-// volume value, so the percentage is not linear in amplitude: 50 % is a quarter of the full level.
-int volPct() { return (audio::volume() * 100 + audio::kMaxVolume / 2) / audio::kMaxVolume; }
+// Volume as the listener sees it: 0..100 %, linear in dB (2 % = 1.2 dB), 100 % = the loudest the hardware plays.
+int volPct() { return audio::volume(); }
 
 int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -353,8 +352,12 @@ void command(char c) {
         }
         case '[': case ']': {
             int pct = stepPct(volPct(), c == ']' ? 1 : -1, kVolStepPct, 0);
-            audio::setVolume((pct * audio::kMaxVolume + 50) / 100);
-            Serial.printf("volume %d%% (%d)\n", pct, audio::volume());
+            audio::setVolume(pct);
+            uint8_t m5;
+            float drive;
+            audio::volumeStages(pct, m5, drive);
+            Serial.printf("volume %d%% (%+.1f dB: M5 %d, drive %+.1f dB)\n", pct,
+                          20.0f * log10f(fmaxf(audio::volumeGain(pct), 1e-6f)), m5, drive);
             ui::toast("Volume", pct, esp_timer_get_time() + kToastUs);
             break;
         }
@@ -371,7 +374,7 @@ void command(char c) {
             bool spk = audio::outputProfile() == audio::Output::Headphones;
             audio::setOutputProfile(spk ? audio::Output::Speaker : audio::Output::Headphones);
             gVolTraceUntil = millis() + 2500;
-            Serial.printf("output %s: volume %d -> %d over 2 s, drone %s octave\n", spk ? "SPEAKER" : "HEADPHONES",
+            Serial.printf("output %s: volume %.0f%% -> %d%% over 2 s, drone %s octave\n", spk ? "SPEAKER" : "HEADPHONES",
                           audio::appliedVolume(), audio::volume(), spk ? "upper" : "lower");
             toast("Output: %s", spk ? "Speaker" : "Headphones");
             break;
@@ -655,7 +658,7 @@ void loop() {
     static uint32_t lastTrace = 0;
     if (gVolTraceUntil && ms - lastTrace >= 100) {
         lastTrace = ms;
-        Serial.printf("vol ramp: applied %d target %d\n", audio::appliedVolume(), audio::volume());
+        Serial.printf("vol ramp: applied %.1f%% target %d%%\n", audio::appliedVolume(), audio::volume());
         if ((int32_t)(ms - gVolTraceUntil) > 0) gVolTraceUntil = 0;
     }
 
@@ -686,16 +689,16 @@ void loop() {
         int dPair = (st.droneHigh > 0.5f ? 2 : 0) + (st.droneMajor > 0.5f ? 1 : 0);  // dominant drone pair
         float rate = st.snapUs > us0 + 1000000 ? (st.sampleClock - clk0) * 1e6f / (st.snapUs - us0) : 0;
         Serial.printf("[%lu s] heap %u min %u big %u minbig %u bat %d%% | %s | win rt %.2f/%.2f ms gap %.1f lim %.1f "
-                      "dB | cum n %u rt %.2f/p99 %.2f/max %.2f ms lim %.1f dB | late %u under %u fail %u drop %u | "
-                      "tot under %u late %u max %.2f | %s vol %d%% = %d (now %d) | drone %.1f/%.1f Hz maj %.2f hi %.2f | clk "
-                      "%.1f Hz\n",
+                      "dB mix pk %.1f rms %.1f | cum n %u rt %.2f/p99 %.2f/max %.2f ms lim %.1f dB pk %.1f | late %u "
+                      "under %u fail %u drop %u | tot under %u late %u max %.2f | %s vol %d%% (now %.1f%%: M5 %d drive "
+                      "%+.1f dB) | drone %.1f/%.1f Hz maj %.2f hi %.2f | clk %.1f Hz\n",
                       (unsigned long)(ms / 1000), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
                       (unsigned)largest, (unsigned)gMinLargest, gBattery,
-                      gTest ? "test" : "live", st.winMeanMs, st.winMaxMs, st.winRelGapMaxMs, st.winLimDb, st.blocks,
-                      st.meanMs, st.p99Ms, st.maxMs, st.limDb, st.late, st.underruns, st.enqueueFails,
-                      st.eventsDropped, st.underrunsTotal, st.lateTotal, st.maxMsTotal,
-                      audio::outputProfile() == audio::Output::Speaker ? "SPK" : "HP", volPct(), audio::volume(),
-                      st.volumeNow,
+                      gTest ? "test" : "live", st.winMeanMs, st.winMaxMs, st.winRelGapMaxMs, st.winLimDb, st.winPkDb,
+                      st.winRmsDb, st.blocks, st.meanMs, st.p99Ms, st.maxMs, st.limDb, st.pkDb, st.late, st.underruns,
+                      st.enqueueFails, st.eventsDropped, st.underrunsTotal, st.lateTotal, st.maxMsTotal,
+                      audio::outputProfile() == audio::Output::Speaker ? "SPK" : "HP", volPct(), st.volumeNow,
+                      st.m5Volume, st.driveDb,
                       synth::Drone::pairHz(dPair, 0), synth::Drone::pairHz(dPair, 1), st.droneMajor, st.droneHigh, rate);
         radio::Stats rs;
         radio::getStats(rs);
